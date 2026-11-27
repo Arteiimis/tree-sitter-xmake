@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "tree_sitter/alloc.h"
 #include "tree_sitter/parser.h"
+#include <string.h>
 #include <wctype.h>
 
 enum TokenType {
@@ -11,6 +12,9 @@ enum TokenType {
   BLOCK_STRING_START,
   BLOCK_STRING_CONTENT,
   BLOCK_STRING_END,
+
+  XMAKE_BLOCK_NAME,
+  XMAKE_BLOCK_END,
 };
 
 static inline void consume(TSLexer *lexer) { lexer->advance(lexer, false); }
@@ -51,24 +55,24 @@ static inline void reset_state(Scanner *scanner) {
   scanner->level_count = 0;
 }
 
-void *tree_sitter_lua_external_scanner_create() {
+void *tree_sitter_xmake_external_scanner_create() {
   Scanner *scanner = ts_calloc(1, sizeof(Scanner));
   return scanner;
 }
 
-void tree_sitter_lua_external_scanner_destroy(void *payload) {
+void tree_sitter_xmake_external_scanner_destroy(void *payload) {
   Scanner *scanner = (Scanner *)payload;
   ts_free(scanner);
 }
 
-unsigned tree_sitter_lua_external_scanner_serialize(void *payload, char *buffer) {
+unsigned tree_sitter_xmake_external_scanner_serialize(void *payload, char *buffer) {
   Scanner *scanner = (Scanner *)payload;
   buffer[0] = scanner->ending_char;
   buffer[1] = (char)scanner->level_count;
   return 2;
 }
 
-void tree_sitter_lua_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {
+void tree_sitter_xmake_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {
   Scanner *scanner = (Scanner *)payload;
   if (length == 0) return;
   scanner->ending_char = buffer[0];
@@ -154,7 +158,73 @@ static bool scan_comment_content(Scanner *scanner, TSLexer *lexer) {
   return false;
 }
 
-bool tree_sitter_lua_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
+// xmake: package("x"), target("x"), option("x"), ... are ordinary Lua calls,
+// but they open a block that runs to the next opener, their *_end() call, or
+// the end of the enclosing block. The scanner recognises both by name so the
+// grammar can put the body under a node instead of leaving it as statements.
+static const char *const XMAKE_BLOCK_NAMES[] = {
+  "package", "target", "option", "rule", "task", "toolchain", "plugin",
+  "addon",   "template", "group",
+};
+
+static bool is_xmake_block_name(const char *name, size_t len) {
+  for (size_t i = 0; i < sizeof(XMAKE_BLOCK_NAMES) / sizeof(XMAKE_BLOCK_NAMES[0]); i++) {
+    if (strlen(XMAKE_BLOCK_NAMES[i]) == len && memcmp(XMAKE_BLOCK_NAMES[i], name, len) == 0) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+static bool is_xmake_block_end(const char *name, size_t len) {
+  static const char suffix[] = "_end";
+  const size_t suffix_len = sizeof(suffix) - 1;
+
+  if (len <= suffix_len || memcmp(name + len - suffix_len, suffix, suffix_len) != 0) {
+    return false;
+  }
+
+  return is_xmake_block_name(name, len - suffix_len);
+}
+
+static bool scan_xmake_block_name(TSLexer *lexer, const bool *valid_symbols) {
+  char name[16];
+  size_t len = 0;
+
+  while (lexer->lookahead == '_' || iswalpha(lexer->lookahead) || iswdigit(lexer->lookahead)) {
+    if (len + 1 >= sizeof(name)) {
+      return false;
+    }
+
+    name[len++] = (char)lexer->lookahead;
+    consume(lexer);
+  }
+
+  lexer->mark_end(lexer);
+
+  const bool opener = valid_symbols[XMAKE_BLOCK_NAME] != 0 && is_xmake_block_name(name, len);
+  const bool closer = valid_symbols[XMAKE_BLOCK_END] != 0 && is_xmake_block_end(name, len);
+
+  if (!opener && !closer) {
+    return false;
+  }
+
+  // Both are calls: `package("x")` opens, `target_end()` closes. A
+  // `package:add(...)` / `target:add(...)` stays a plain expression.
+  while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
+    skip(lexer);
+  }
+
+  if (lexer->lookahead != '(') {
+    return false;
+  }
+
+  lexer->result_symbol = opener ? XMAKE_BLOCK_NAME : XMAKE_BLOCK_END;
+  return true;
+}
+
+bool tree_sitter_xmake_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
   Scanner *scanner = (Scanner *)payload;
 
   if (valid_symbols[BLOCK_STRING_END] && scan_block_end(scanner, lexer)) {
@@ -179,6 +249,16 @@ bool tree_sitter_lua_external_scanner_scan(void *payload, TSLexer *lexer, const 
   }
 
   skip_whitespaces(lexer);
+
+  if ((valid_symbols[XMAKE_BLOCK_NAME] || valid_symbols[XMAKE_BLOCK_END]) &&
+      (lexer->lookahead == '_' || iswalpha(lexer->lookahead))) {
+    if (scan_xmake_block_name(lexer, valid_symbols)) {
+      return true;
+    }
+
+    // Not an xmake block opener or closer: let the internal lexer read it.
+    return false;
+  }
 
   if (valid_symbols[BLOCK_STRING_START] && scan_block_start(scanner, lexer)) {
     lexer->result_symbol = BLOCK_STRING_START;

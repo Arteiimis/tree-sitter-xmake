@@ -33,7 +33,7 @@ const optional_block = ($) => alias(optional($._block), $.block);
 const name_list = ($) => list_seq(field('name', $.identifier), ',');
 
 export default grammar({
-  name: 'lua',
+  name: 'xmake',
 
   extras: ($) => [$.comment, /\s/],
 
@@ -45,6 +45,9 @@ export default grammar({
     $._block_string_start,
     $._block_string_content,
     $._block_string_end,
+
+    $.xmake_block_name,
+    $.xmake_block_end,
   ],
 
   supertypes: ($) => [$.statement, $.expression, $.declaration, $.variable],
@@ -90,6 +93,39 @@ export default grammar({
                 global [attrib] ‘*’
     */
     statement: ($) =>
+      choice(
+        $.empty_statement,
+        $.xmake_block,
+        $.assignment_statement,
+        $.function_call,
+        $.label_statement,
+        $.break_statement,
+        $.goto_statement,
+        $.do_statement,
+        $.while_statement,
+        $.repeat_statement,
+        $.if_statement,
+        $.for_statement,
+        $.declaration,
+      ),
+
+    // xmake: package("x"), target("x"), option("x"), ... open a block that
+    // runs until the next opener, their *_end() call, or the end of the
+    // enclosing block. Lua sees them as ordinary calls; the scanner recognises
+    // the opener by name so the body becomes part of the tree.
+    xmake_block: ($) =>
+      prec.right(
+        seq(
+          field('name', $.xmake_block_name),
+          field('arguments', $.arguments),
+          repeat($._xmake_block_member),
+          optional(seq($.xmake_block_end, $.arguments)),
+        ),
+      ),
+
+    // A block body cannot contain another opener: that is what ends the block
+    // (a sibling target, option, ...) in xmake's own files.
+    _xmake_block_member: ($) =>
       choice(
         $.empty_statement,
         $.assignment_statement,

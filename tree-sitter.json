@@ -2,17 +2,17 @@
   "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
   "grammars": [
     {
-      "name": "lua",
-      "scope": "source.lua",
+      "name": "xmake",
+      "scope": "source.xmake",
       "path": ".",
       "file-types": [
-        "lua"
+        "xmake.lua"
       ],
       "highlights": "queries/highlights.scm",
       "injections": "queries/injections.scm",
       "locals": "queries/locals.scm",
       "tags": "queries/tags.scm",
-      "injection-regex": "^lua$"
+      "injection-regex": "^xmake$"
     }
   ],
   "metadata": {
@@ -26,7 +26,7 @@
       }
     ],
     "links": {
-      "repository": "https://github.com/tree-sitter-grammars/tree-sitter-lua"
+      "repository": "https://github.com/Arteiimis/tree-sitter-xmake"
     }
   },
   "bindings": {
